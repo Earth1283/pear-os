@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { AppWindow, ChevronLeft, ChevronRight, Clock, Cloud, Download, FileText, HardDrive, LayoutGrid, List, Monitor, Radio, Search, Trash2, House, Columns3, GalleryHorizontal, Plus, X, Server } from 'lucide-react'
+import { AppWindow, ChevronLeft, ChevronRight, Clock, Cloud, CloudUpload, Download, FileText, HardDrive, LayoutGrid, List, Monitor, Radio, Search, Trash2, House, Columns3, GalleryHorizontal, Plus, X, Server } from 'lucide-react'
 import { useOS, os, type Win } from '../store'
 import { HOME, canRename, formatBytes, listDir, moveNode, moveToTrash, normalise, parentOf, rename, resolve, sizeOf, type FsNode } from '../lib/fs'
 import { playTrashMove } from '../lib/sounds'
@@ -10,7 +10,9 @@ import { menu } from '../lib/menu'
 import { fileMenu, folderMenu } from '../lib/menus'
 import { openPath } from './open'
 import { DriveView } from './Drive'
+import { DriveTransfers } from './DriveTransfers'
 import { drive, useBackend } from '../lib/backend'
+import { enqueueDriveUploads } from '../lib/driveUploads'
 import { openVirtualQuickLook, virtualLookItem, type QuickLookItem } from '../lib/quickLook'
 import { useQuickLookShortcut } from '../components/useQuickLookShortcut'
 import { QuickLookContent, QuickLookIcon } from '../components/QuickLook'
@@ -182,6 +184,7 @@ function FinderBrowser({ win }: { win: Win }) {
   const columns = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const driveInfo = useRef<(() => void) | null>(null)
+  const drivePicker = useRef<HTMLInputElement>(null)
   const tab = tabs.find((item) => item.id === activeId) ?? tabs[0]
   const path = tab.history[tab.index]
   const { view, selection: sel, query: q, sort } = tab
@@ -193,6 +196,7 @@ function FinderBrowser({ win }: { win: Win }) {
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const isDrive = path.startsWith('drive:')
   const driveRel = isDrive ? path.slice(6) || '/' : ''
+  const chooseDriveFiles = () => drivePicker.current?.click()
   const special = !path.startsWith('/') && path !== 'recents' && !isDrive
   const inColumns = view === 'columns' && path.startsWith('/') && !q
   const patch = (values: Partial<FinderTab>) => setTabs((all) => all.map((item) => item.id === tab.id ? { ...item, ...values } : item))
@@ -450,7 +454,10 @@ function FinderBrowser({ win }: { win: Win }) {
   </div>
 
   return (
-    <div ref={root} className="finder">
+    <div ref={root} className="finder" onKeyDown={(e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest('[data-drive-upload-control]')) e.stopPropagation()
+    }}>
       <aside className="sidebar" data-drag>
         <div className="sidebar-spacer" />
         {groups.map((g) => (
@@ -489,7 +496,7 @@ function FinderBrowser({ win }: { win: Win }) {
         </div>
       </aside>
       <section className="finder-main">
-        <div className="toolbar" data-drag>
+        <div className={`toolbar${isDrive ? ' finder-drive-toolbar' : ''}`} data-drag>
           <div className="nav-btns">
             <button disabled={tab.index === 0} onClick={() => step(-1)} aria-label="Back"><ChevronLeft size={18} /></button>
             <button disabled={tab.index === tab.history.length - 1} onClick={() => step(1)} aria-label="Forward"><ChevronRight size={18} /></button>
@@ -501,6 +508,15 @@ function FinderBrowser({ win }: { win: Win }) {
               return <button key={id} className={view === id ? 'on' : ''} onClick={() => setView(id)} aria-label={label} title={label} aria-pressed={view === id}><Icon size={14} /></button>
             })}
           </div>
+          {isDrive && <>
+            <button type="button" className="tb-btn finder-drive-upload" onClick={chooseDriveFiles} aria-label="Upload files to PearDrive" title="Upload Files…" data-drive-upload-control>
+              <CloudUpload size={18} />
+            </button>
+            <input ref={drivePicker} type="file" multiple hidden onChange={(e) => {
+              if (e.currentTarget.files) enqueueDriveUploads(driveRel, e.currentTarget.files)
+              e.currentTarget.value = ''
+            }} />
+          </>}
           <label className="search-field"><Search size={13} /><input value={q} onChange={(e) => patch({ query: e.target.value, selection: null })} placeholder="Search" /></label>
         </div>
         {tabs.length > 1 && <div className="finder-tabs">
@@ -524,7 +540,8 @@ function FinderBrowser({ win }: { win: Win }) {
           onPointerDown={(e) => { if (e.target === e.currentTarget) setSel(null) }}
           onContextMenu={special || isDrive || path === 'recents' ? undefined : menu(() => folderMenu(path, { view, setView, sort, setSort: (value) => patch({ sort: value }) }))}>
           {isDrive ? <DriveView key={tab.id} rel={driveRel} columnRoot={tab.columnRoot.startsWith('drive:') ? tab.columnRoot.slice(6) : driveRel} revealName={sel}
-            view={view} setView={setView} q={q} active={focused && !goFolder} onOpenDir={(rel, selection) => go('drive:' + rel, selection, view === 'columns')} infoCommand={driveInfo} />
+            view={view} setView={setView} q={q} active={focused && !goFolder} onOpenDir={(rel, selection) => go('drive:' + rel, selection, view === 'columns')}
+            onChooseFiles={chooseDriveFiles} infoCommand={driveInfo} />
             : special ? <Special path={path} />
             : inColumns ? <div ref={columns} className="finder-columns">
               {activeColumns.map((dir, i) => <div className="finder-column" key={dir} aria-label={prettyName(dir)}>
@@ -563,6 +580,7 @@ function FinderBrowser({ win }: { win: Win }) {
               ))}</tbody>
             </table>}
         </div>
+        {authed && <DriveTransfers />}
         {showPathBar && !isDrive && pathCrumbs.length > 0 && (
           <nav className="finder-pathbar" aria-label="Path">
             {pathCrumbs.map((c, idx) => (

@@ -235,14 +235,30 @@ pub async fn music_library(State(s): State<Shared>) -> Result<Json<Vec<Song>>, A
 
 pub async fn write(State(s): State<Shared>, Query(q): Query<PathQuery>, body: Body) -> Result<Json<serde_json::Value>, ApiError> {
     let path = safe_path(&s.root, &q.path)?;
-    if path.is_dir() {
+    if path == s.root || path.is_dir() {
         return Err(ApiError::bad("that's a folder"));
     }
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(ApiError::io)?;
-    }
-    let tmp = path.with_file_name(format!(".{}.pearos-upload", path.file_name().unwrap_or_default().to_string_lossy()));
-    let mut f = tokio::fs::File::create(&tmp).await.map_err(ApiError::io)?;
+    let written = write_body(path, body).await?;
+    Ok(Json(json!({ "ok": true, "size": written })))
+}
+
+async fn write_body(path: PathBuf, body: Body) -> Result<u64, ApiError> {
+    let parent = path.parent().ok_or_else(|| ApiError::bad("missing upload directory"))?.to_owned();
+    tokio::fs::create_dir_all(&parent).await.map_err(ApiError::io)?;
+    let (file, staged) = tokio::task::spawn_blocking(move || {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".pearos-upload-").rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        builder.tempfile_in(parent).map(|file| file.into_parts())
+    })
+    .await
+    .map_err(|e| ApiError::io(io::Error::other(e)))?
+    .map_err(ApiError::io)?;
+    let mut f = tokio::fs::File::from_std(file);
     let mut stream = body.into_data_stream();
     let mut written = 0u64;
     while let Some(chunk) = stream.next().await {
@@ -252,8 +268,10 @@ pub async fn write(State(s): State<Shared>, Query(q): Query<PathQuery>, body: Bo
     }
     f.flush().await.map_err(ApiError::io)?;
     drop(f);
-    tokio::fs::rename(&tmp, &path).await.map_err(ApiError::io)?;
-    Ok(Json(json!({ "ok": true, "size": written })))
+    tokio::task::spawn_blocking(move || staged.persist(path).map_err(|e| ApiError::io(e.error)))
+        .await
+        .map_err(|e| ApiError::io(io::Error::other(e)))??;
+    Ok(written)
 }
 
 #[derive(Deserialize)]
@@ -321,6 +339,29 @@ pub async fn delete(State(s): State<Shared>, Json(b): Json<PathBody>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn overlapping_writes_publish_whole_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upload.txt");
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        let slow = Body::from_stream(futures_util::stream::once(async move {
+            started.send(()).unwrap();
+            wait.await.unwrap();
+            Ok::<_, io::Error>(axum::body::Bytes::from_static(b"first"))
+        }));
+        let first = tokio::spawn(write_body(path.clone(), slow));
+        ready.await.unwrap();
+
+        assert_eq!(write_body(path.clone(), Body::from("second")).await.ok(), Some(6));
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"second");
+
+        resume.send(()).unwrap();
+        assert_eq!(first.await.unwrap().ok(), Some(5));
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"first");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn parses_ranges() {

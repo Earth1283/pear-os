@@ -12,6 +12,7 @@ import { openQuickLook, type QuickLookItem } from '../lib/quickLook'
 import { useQuickLookShortcut } from '../components/useQuickLookShortcut'
 import { QuickLookContent } from '../components/QuickLook'
 import { FINDER_VIEWS, showFileInfo, type FinderView } from './finderCommands'
+import { enqueueDriveUploads } from '../lib/driveUploads'
 
 export const join = (dir: string, name: string) => `${dir.replace(/\/$/, '')}/${name}`
 
@@ -48,11 +49,12 @@ interface DriveViewProps {
   q: string
   active: boolean
   onOpenDir: (rel: string, selection?: string) => void
+  onChooseFiles: () => void
   setView: (view: FinderView) => void
   infoCommand: { current: (() => void) | null }
 }
 
-export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpenDir, setView, infoCommand }: DriveViewProps) {
+export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpenDir, onChooseFiles, setView, infoCommand }: DriveViewProps) {
   const version = useBackend((s) => s.driveVersion)
   const root = useBackend((s) => s.sys?.root)
   const free = useBackend((s) => (s.sys?.diskFree != null ? `, ${formatBytes(s.sys.diskFree)} available on ${s.sys.hostname}` : ''))
@@ -63,8 +65,7 @@ export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpen
   const [sel, setSel] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [drag, setDrag] = useState(false)
-  const [uploading, setUploading] = useState<string | null>(null)
-  const picker = useRef<HTMLInputElement>(null)
+  const dragDepth = useRef(0)
   const columns = useRef<HTMLDivElement>(null)
   const inTrash = rel === '/.Trash' || rel.startsWith('/.Trash/')
 
@@ -94,19 +95,6 @@ export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpen
   useEffect(() => {
     if (columns.current) columns.current.scrollLeft = columns.current.scrollWidth
   }, [rel, parents, view, sel])
-
-  const upload = async (files: FileList | File[]) => {
-    for (const f of Array.from(files)) {
-      setUploading(`Uploading “${f.name}” (${formatBytes(f.size)})…`)
-      try {
-        await drive.write(join(rel, f.name), f)
-      } catch (e) {
-        fail(e)
-      }
-    }
-    setUploading(null)
-    bumpDrive()
-  }
 
   const newFolder = async () => {
     const names = new Set(entries?.map((e) => e.name))
@@ -174,7 +162,7 @@ export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpen
 
   const bgMenu: MenuEntry[] = [
     { label: 'New Folder', shortcut: '⇧⌘N', run: newFolder },
-    { label: 'Upload Files…', run: () => picker.current?.click() },
+    { label: 'Upload Files…', run: onChooseFiles },
     'sep',
     { label: 'Refresh', shortcut: '⌘R', run: bumpDrive },
     { label: 'View', submenu: FINDER_VIEWS.map(({ id, label, shortcut }) => ({ label: `as ${label}`, shortcut, checked: view === id, run: () => setView(id) })) },
@@ -226,20 +214,30 @@ export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpen
       className={`drive ${drag ? 'drag' : ''} ${view === 'gallery' || view === 'columns' ? 'drive-preview-view' : ''}`}
       onPointerDown={() => setSel(null)}
       onContextMenu={menu(bgMenu)}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault()
-          setDrag(true)
-        }
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        dragDepth.current += 1
+        setDrag(true)
       }}
-      onDragLeave={() => setDrag(false)}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1)
+        if (dragDepth.current === 0) setDrag(false)
+      }}
       onDrop={(e) => {
         e.preventDefault()
+        dragDepth.current = 0
         setDrag(false)
-        if (e.dataTransfer.files.length) upload(e.dataTransfer.files)
+        enqueueDriveUploads(rel, e.dataTransfer.files)
       }}
     >
-      <input ref={picker} type="file" multiple hidden onChange={(e) => e.target.files && upload(e.target.files)} />
+      {drag && <div className="drive-drop-indicator">
+        <span><Upload size={16} aria-hidden="true" /> Drop to upload to {parentOf(rel).name || 'PearDrive'}</span>
+      </div>}
       {error ? (
         <div className="finder-empty">{error}</div>
       ) : entries === null ? (
@@ -271,8 +269,11 @@ export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpen
         </div>
       ) : shown.length === 0 ? (
         <div className="finder-empty drop-hint">
-          <Upload size={28} strokeWidth={1.4} />
-          {q ? 'No results.' : 'Drop files from your actual computer here.'}
+          {q ? 'No results.' : <>
+            <Upload size={28} strokeWidth={1.4} aria-hidden="true" />
+            <span>Drop files here to upload</span>
+            <button type="button" className="btn small" onClick={onChooseFiles} data-drive-upload-control>Choose Files…</button>
+          </>}
         </div>
       ) : view === 'gallery' ? (
         <div className="finder-gallery">
@@ -320,7 +321,7 @@ export function DriveView({ rel, columnRoot, revealName, view, q, active, onOpen
         </table>
       )}
       <div className="drive-status">
-        {uploading ?? `${shown.length} items${free}`}
+        {shown.length} {shown.length === 1 ? 'item' : 'items'}{free}
       </div>
     </div>
   )

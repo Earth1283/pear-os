@@ -3390,18 +3390,36 @@ input[type='range']::-moz-range-progress {
 .drive > .list-view {
   flex: none;
 }
-.drive.drag::after {
-  content: 'Drop to upload to PearDrive';
-  position: absolute;
-  inset: 4px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  font-weight: 600;
-  color: var(--accent);
-  background: rgba(10, 132, 255, 0.08);
+.drive.drag {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
   box-shadow: inset 0 0 0 2px var(--accent);
+}
+.drive-drop-indicator {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  height: 0;
   pointer-events: none;
+}
+.drive-drop-indicator > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.drive-drop-indicator svg {
+  flex: none;
+  color: var(--accent);
 }
 .drive .finder-empty {
   flex: 1;

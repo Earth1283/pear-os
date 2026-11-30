@@ -50,11 +50,11 @@ export const backend = () => useBackend.getState()
 export const bumpDrive = () => useBackend.setState((s) => ({ driveVersion: s.driveVersion + 1 }))
 
 export class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
+  status: number
+
+  constructor(status: number, message: string) {
     super(message)
+    this.status = status
   }
 }
 

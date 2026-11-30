@@ -1,6 +1,72 @@
 .finder { position: relative; container-type: inline-size; }
 .finder .toolbar-title { flex: 1; }
 .finder-views { flex: none; }
+.finder-drive-upload { flex: none; color: var(--accent); }
+
+.drive-transfers {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--bg2);
+  font-size: 12px;
+}
+.drive-transfers > header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 5px 12px;
+}
+.drive-transfers > header > svg { flex: none; color: var(--accent); }
+.drive-transfers > header > span { flex: 1; color: var(--fg2); font-size: 11px; }
+.drive-transfers ul {
+  margin: 0;
+  padding: 0 12px 5px;
+  max-height: 126px;
+  overflow: auto;
+  list-style: none;
+}
+.drive-transfers li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line2);
+}
+.drive-transfer-info { flex: 1; min-width: 0; }
+.drive-transfer-info > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drive-transfer-info > span,
+.drive-transfer-state,
+.drive-transfer-progress > span { color: var(--fg2); font-size: 11px; }
+.drive-transfer-progress {
+  flex: 0 1 48%;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.drive-transfer-progress > progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}
+.drive-transfer-state,
+.drive-transfer-error {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.drive-transfer-state > svg,
+.drive-transfer-error > button { flex: none; }
+.drive-transfer-error { max-width: 60%; }
+.drive-transfer-error .drive-transfer-state { overflow-wrap: anywhere; }
+
 .finder-tabs {
   display: flex;
   align-items: center;
@@ -242,6 +308,9 @@
   }
   .finder .finder-views { grid-column: 1; }
   .finder .search-field { grid-column: 2; width: 100%; }
+  .finder .finder-drive-toolbar { grid-template-columns: max-content minmax(0, 1fr) max-content; }
+  .finder-drive-upload { grid-area: 1 / 3; }
+  .finder .finder-drive-toolbar .search-field { grid-column: 2 / -1; }
 }
 
 .finder-pathbar {
