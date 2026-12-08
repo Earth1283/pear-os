@@ -1,11 +1,43 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { Pause, Play } from 'lucide-react'
 import { os, useOS, type Win } from '../store'
-import { COLS, HIDDEN, ROT, ROWS, VISIBLE, FLASH_MS, SOFT_DELAY, SOFT_MS, LUCK, LUCK_STANDARD, Tetris, type Ev, type Kind } from '../lib/tetris'
+import {
+  COLS,
+  HIDDEN,
+  ROT,
+  ROWS,
+  VISIBLE,
+  FLASH_MS,
+  TRAIL_MS,
+  BLAST_MS,
+  MISSILE_WARN_MS,
+  SOFT_DELAY,
+  SOFT_MS,
+  LUCK,
+  LUCK_STANDARD,
+  POOLS,
+  MISSILES,
+  Tetris,
+  type CellKind,
+  type Ev,
+  type MissileType,
+  type PieceKind,
+  type PoolId,
+} from '../lib/tetris'
 import { LEARN_SPEEDS, TetrisAgent, WATCH_SPEEDS, type Stats } from '../lib/tetrisAI'
 import type { MenuDef } from './types'
 
-const COLORS: Record<Kind, string> = {
+type Palette = Record<CellKind, string>
+interface ThemeDef {
+  id: string
+  label: string
+  bg: string
+  grid: string
+  outline: string
+  colors: Palette
+}
+
+const CLASSIC_COLORS: Palette = {
   I: '#00f0f0',
   O: '#f8e000',
   T: '#b048f0',
@@ -13,8 +45,95 @@ const COLORS: Record<Kind, string> = {
   Z: '#f03030',
   J: '#3060f0',
   L: '#ffa500',
+  DOT: '#ff4d94',
+  DOM: '#14b8a6',
+  COR: '#84cc16',
+  PLUS: '#ec4899',
+  U: '#6366f1',
+  DIAG: '#d946ef',
+  G: '#8e8e93',
 }
-const OUTLINE = '#1c1c1c'
+
+const THEMES: ThemeDef[] = [
+  {
+    id: 'classic',
+    label: 'Classic',
+    bg: '#ffffff',
+    grid: 'rgba(0,0,0,.06)',
+    outline: '#1c1c1c',
+    colors: CLASSIC_COLORS,
+  },
+  {
+    id: 'mono',
+    label: 'Monochrome',
+    bg: '#f5f5f5',
+    grid: 'rgba(0,0,0,.08)',
+    outline: '#111111',
+    colors: {
+      I: '#222222',
+      O: '#444444',
+      T: '#555555',
+      S: '#666666',
+      Z: '#777777',
+      J: '#333333',
+      L: '#888888',
+      DOT: '#1a1a1a',
+      DOM: '#4d4d4d',
+      COR: '#5c5c5c',
+      PLUS: '#2e2e2e',
+      U: '#6e6e6e',
+      DIAG: '#3d3d3d',
+      G: '#a0a0a0',
+    },
+  },
+  {
+    id: 'vapor',
+    label: 'Vaporwave',
+    bg: '#160b28',
+    grid: 'rgba(255,113,206,.12)',
+    outline: '#0d0618',
+    colors: {
+      I: '#01cdfe',
+      O: '#fffb96',
+      T: '#b967ff',
+      S: '#05ffa1',
+      Z: '#ff71ce',
+      J: '#5b8cff',
+      L: '#ff9e64',
+      DOT: '#ff4d94',
+      DOM: '#00f5d4',
+      COR: '#9bf6ff',
+      PLUS: '#f15bb5',
+      U: '#9b5de5',
+      DIAG: '#fee440',
+      G: '#5e548e',
+    },
+  },
+  {
+    id: 'gameboy',
+    label: 'Game Boy',
+    bg: '#cadc9f',
+    grid: 'rgba(15,56,15,.12)',
+    outline: '#0f380f',
+    colors: {
+      I: '#306230',
+      O: '#8bac0f',
+      T: '#0f380f',
+      S: '#306230',
+      Z: '#0f380f',
+      J: '#306230',
+      L: '#8bac0f',
+      DOT: '#0f380f',
+      DOM: '#306230',
+      COR: '#8bac0f',
+      PLUS: '#0f380f',
+      U: '#306230',
+      DIAG: '#0f380f',
+      G: '#8bac0f',
+    },
+  },
+]
+const themeById = (id: string) => THEMES.find((t) => t.id === id) ?? THEMES[0]
 
 const DAS = 150
 const ARR = 38
@@ -29,11 +148,34 @@ interface Prefs {
   grid: boolean
   sound: boolean
   luck: number
+  theme: string
+  pool: PoolId
+  earthquake: boolean
+  garbage: boolean
+  missiles: boolean
+  missileType: MissileType
+  invisible: boolean
+  upsideDown: boolean
 }
 const KEY = 'pearos.tetris.v1'
 
 function loadPrefs(): Prefs {
-  const d: Prefs = { best: 0, level: 1, ghost: true, grid: true, sound: true, luck: LUCK_STANDARD }
+  const d: Prefs = {
+    best: 0,
+    level: 1,
+    ghost: true,
+    grid: true,
+    sound: true,
+    luck: LUCK_STANDARD,
+    theme: 'classic',
+    pool: 'standard',
+    earthquake: false,
+    garbage: false,
+    missiles: false,
+    missileType: 'standard',
+    invisible: false,
+    upsideDown: false,
+  }
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>
     if (Number.isFinite(raw.best) && raw.best! > 0) d.best = Math.floor(raw.best!)
@@ -42,6 +184,14 @@ function loadPrefs(): Prefs {
     if (typeof raw.grid === 'boolean') d.grid = raw.grid
     if (typeof raw.sound === 'boolean') d.sound = raw.sound
     if (Number.isInteger(raw.luck) && raw.luck! >= 0 && raw.luck! < LUCK.length) d.luck = raw.luck!
+    if (typeof raw.theme === 'string' && THEMES.some((t) => t.id === raw.theme)) d.theme = raw.theme
+    if (typeof raw.pool === 'string' && POOLS.some((p) => p.id === raw.pool)) d.pool = raw.pool as PoolId
+    if (typeof raw.earthquake === 'boolean') d.earthquake = raw.earthquake
+    if (typeof raw.garbage === 'boolean') d.garbage = raw.garbage
+    if (typeof raw.missiles === 'boolean') d.missiles = raw.missiles
+    if (typeof raw.missileType === 'string' && MISSILES.some((m) => m.id === raw.missileType)) d.missileType = raw.missileType as MissileType
+    if (typeof raw.invisible === 'boolean') d.invisible = raw.invisible
+    if (typeof raw.upsideDown === 'boolean') d.upsideDown = raw.upsideDown
   } catch {
   }
   return d
@@ -77,28 +227,57 @@ function sfx(e: Ev, n = 0) {
   else if (e === 'drop') tone(220, 0.1, 'sawtooth', 0.05, 60)
   else if (e === 'lock') tone(120, 0.08, 'triangle', 0.12, 70)
   else if (e === 'clear' || e === 'tetris') for (let i = 0; i <= n; i++) tone(NOTES[i], 0.12, e === 'tetris' ? 'sawtooth' : 'square', 0.045, undefined, i * 0.06)
+  else if (e === 'tspin') [0, 2, 4, 3].forEach((k, i) => tone(NOTES[k] * 1.25, 0.11, 'sawtooth', 0.05, undefined, i * 0.055))
+  else if (e === 'quake') tone(95, 0.22, 'sawtooth', 0.08, 45)
+  else if (e === 'garbage') tone(110, 0.12, 'triangle', 0.09, 55)
+  else if (e === 'missileWarn') {
+    tone(880, 0.07, 'square', 0.04)
+    tone(880, 0.07, 'square', 0.04, undefined, 0.14)
+  } else if (e === 'missile') {
+    tone(140, 0.32, 'sawtooth', 0.11, 32)
+    tone(75, 0.38, 'triangle', 0.12, 28, 0.02)
+  }
   else if (e === 'level') [0, 2, 4].forEach((k, i) => tone(NOTES[k] * 1.5, 0.1, 'triangle', 0.06, undefined, i * 0.07))
   else if (e === 'over') tone(330, 0.7, 'sawtooth', 0.07, 55)
 }
 
-function drawCell(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, color: string, alpha = 1) {
+function drawCell(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, color: string, outline: string, alpha = 1) {
   ctx.globalAlpha = alpha
   ctx.fillStyle = color
   ctx.fillRect(x, y, s, s)
-  ctx.strokeStyle = OUTLINE
+  ctx.strokeStyle = outline
   ctx.lineWidth = 1
   ctx.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1)
   ctx.globalAlpha = 1
 }
 
-function drawBoard(ctx: CanvasRenderingContext2D, g: Tetris, s: number, grid: boolean, ghost: boolean) {
+function drawBoard(
+  ctx: CanvasRenderingContext2D,
+  g: Tetris,
+  s: number,
+  grid: boolean,
+  ghost: boolean,
+  theme: ThemeDef,
+  invisible: boolean,
+  upsideDown: boolean,
+) {
   const W = COLS * s
   const H = VISIBLE * s
   ctx.clearRect(0, 0, W, H)
-  ctx.fillStyle = '#ffffff'
+  ctx.save()
+  if (upsideDown) {
+    ctx.translate(W, H)
+    ctx.rotate(Math.PI)
+  }
+  const quakeAge = g.clock - g.quakeAt
+  if (quakeAge >= 0 && quakeAge < 240) {
+    const mag = (1 - quakeAge / 240) * 3.5
+    ctx.translate(Math.sin(quakeAge * 0.2) * mag, Math.cos(quakeAge * 0.27) * mag * 0.6)
+  }
+  ctx.fillStyle = theme.bg
   ctx.fillRect(0, 0, W, H)
   if (grid) {
-    ctx.strokeStyle = 'rgba(0,0,0,.06)'
+    ctx.strokeStyle = theme.grid
     ctx.lineWidth = 1
     ctx.beginPath()
     for (let i = 1; i < COLS; i++) {
@@ -111,11 +290,37 @@ function drawBoard(ctx: CanvasRenderingContext2D, g: Tetris, s: number, grid: bo
     }
     ctx.stroke()
   }
+  const lf = g.lockFlash
+  const lockAlpha = lf ? Math.max(0, 1 - (g.clock - lf.at) / 420) : 0
   for (let r = HIDDEN; r < ROWS; r++)
     for (let c = 0; c < COLS; c++) {
       const k = g.board[r][c]
-      if (k) drawCell(ctx, c * s, (r - HIDDEN) * s, s, COLORS[k], g.status === 'over' ? 0.5 : 1)
+      if (!k) continue
+      let alpha = g.status === 'over' ? 0.55 : 1
+      if (invisible && g.status !== 'over') {
+        const recent = lf && lockAlpha > 0 && lf.cells.some(([lx, ly]) => lx === c && ly === r)
+        alpha = recent ? lockAlpha * 0.85 : 0
+      }
+      if (alpha > 0.01) drawCell(ctx, c * s, (r - HIDDEN) * s, s, theme.colors[k], theme.outline, alpha)
     }
+  const tr = g.dropTrail
+  if (tr) {
+    const a = Math.max(0, 1 - (g.clock - tr.at) / TRAIL_MS)
+    if (a > 0) {
+      const top = Math.max(0, (tr.fromY - HIDDEN) * s)
+      for (const [cx, cy] of tr.cells) {
+        if (cy < HIDDEN) continue
+        const bot = (cy - HIDDEN + 1) * s
+        const grad = ctx.createLinearGradient(0, top, 0, bot)
+        grad.addColorStop(0, 'transparent')
+        grad.addColorStop(1, theme.colors[tr.kind])
+        ctx.globalAlpha = a * 0.28
+        ctx.fillStyle = grad
+        ctx.fillRect(cx * s + 2, top, s - 4, bot - top)
+      }
+      ctx.globalAlpha = 1
+    }
+  }
   const p = g.cur
   if (p && (g.status === 'playing' || g.status === 'paused')) {
     if (ghost) {
@@ -125,17 +330,17 @@ function drawBoard(ctx: CanvasRenderingContext2D, g: Tetris, s: number, grid: bo
           if (y < HIDDEN) continue
           const px = x * s
           const py = (y - HIDDEN) * s
-          ctx.fillStyle = COLORS[p.kind]
+          ctx.fillStyle = theme.colors[p.kind]
           ctx.globalAlpha = 0.18
           ctx.fillRect(px + 1, py + 1, s - 2, s - 2)
           ctx.globalAlpha = 0.85
-          ctx.strokeStyle = COLORS[p.kind]
+          ctx.strokeStyle = theme.colors[p.kind]
           ctx.lineWidth = 1.5
           ctx.strokeRect(px + 1.75, py + 1.75, s - 3.5, s - 3.5)
           ctx.globalAlpha = 1
         }
     }
-    for (const [x, y] of g.cells()) if (y >= HIDDEN) drawCell(ctx, x * s, (y - HIDDEN) * s, s, COLORS[p.kind])
+    for (const [x, y] of g.cells()) if (y >= HIDDEN) drawCell(ctx, x * s, (y - HIDDEN) * s, s, theme.colors[p.kind], theme.outline)
   }
   const f = g.flash
   if (f) {
@@ -143,9 +348,79 @@ function drawBoard(ctx: CanvasRenderingContext2D, g: Tetris, s: number, grid: bo
     ctx.fillStyle = `rgba(255,255,255,${Math.max(0, a) * 0.85})`
     for (const r of f.rows) if (r >= HIDDEN) ctx.fillRect(0, (r - HIDDEN) * s, W, s)
   }
+  const m = g.missile
+  if (m && g.status === 'playing') {
+    const prog = Math.max(0, Math.min(1, 1 - m.left / m.total))
+    const pulse = 0.5 + 0.5 * Math.sin(prog * Math.PI * 10)
+    const cx = (m.x + 0.5) * s
+    const cy = (Math.max(HIDDEN, m.y) - HIDDEN + 0.5) * s
+    const colW = m.kind === 'nuke' ? 5 * s : m.kind === 'icbm' ? 7 * s : m.kind === 'tactical' || m.kind === 'bunker' || m.kind === 'orbital' ? s : 3 * s
+    const leftX = m.kind === 'carpet' ? 0 : cx - colW / 2
+    const spanW = m.kind === 'carpet' ? W : colW
+    ctx.save()
+    ctx.fillStyle = m.kind === 'orbital' ? `rgba(0,220,255,${0.08 + pulse * 0.1})` : `rgba(255,59,48,${0.07 + pulse * 0.12})`
+    ctx.fillRect(leftX, 0, spanW, H)
+    ctx.strokeStyle = m.kind === 'orbital' ? '#00dcff' : '#ff3b30'
+    ctx.lineWidth = 1.5
+    ctx.globalAlpha = 0.55 + pulse * 0.45
+    const r = s * (1.1 - prog * 0.65)
+    ctx.beginPath()
+    ctx.arc(cx, cy, Math.max(4, r), 0, Math.PI * 2)
+    ctx.moveTo(cx - r * 1.4, cy)
+    ctx.lineTo(cx + r * 1.4, cy)
+    ctx.moveTo(cx, cy - r * 1.4)
+    ctx.lineTo(cx, cy + r * 1.4)
+    ctx.stroke()
+    // Descending warhead
+    const wy = prog * cy
+    ctx.fillStyle = m.kind === 'nuke' ? '#ffd60a' : m.kind === 'orbital' ? '#00dcff' : '#ff3b30'
+    ctx.beginPath()
+    ctx.moveTo(cx, wy + 5)
+    ctx.lineTo(cx - 4, wy - 6)
+    ctx.lineTo(cx + 4, wy - 6)
+    ctx.closePath()
+    ctx.fill()
+    ctx.restore()
+  }
+  const b = g.blast
+  if (b) {
+    const a = Math.max(0, 1 - (g.clock - b.at) / BLAST_MS)
+    if (a > 0) {
+      ctx.save()
+      if (b.dud) {
+        const [bx, by] = b.points[0]
+        ctx.globalAlpha = a
+        ctx.fillStyle = '#8e8e93'
+        ctx.beginPath()
+        ctx.arc((bx + 0.5) * s, (Math.max(HIDDEN, by) - HIDDEN + 0.5) * s, s * (0.3 + (1 - a) * 0.6), 0, Math.PI * 2)
+        ctx.stroke()
+      } else {
+        const mult = b.kind === 'nuke' ? 3.2 : b.kind === 'icbm' ? 2.6 : b.kind === 'tactical' ? 0.9 : 1.9
+        if (b.kind === 'nuke') {
+          ctx.fillStyle = `rgba(255,245,210,${a * 0.45})`
+          ctx.fillRect(0, 0, W, H)
+        }
+        for (const [bx, by] of b.points) {
+          const cx = (bx + 0.5) * s
+          const cy = (Math.max(HIDDEN, by) - HIDDEN + 0.5) * s
+          const rad = s * (0.5 + (1 - a) * mult)
+          const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, rad)
+          grad.addColorStop(0, b.kind === 'orbital' ? `rgba(220,255,255,${a})` : `rgba(255,250,200,${a})`)
+          grad.addColorStop(0.45, b.kind === 'orbital' ? `rgba(0,210,255,${a * 0.85})` : `rgba(255,140,0,${a * 0.85})`)
+          grad.addColorStop(1, 'rgba(255,50,0,0)')
+          ctx.fillStyle = grad
+          ctx.beginPath()
+          ctx.arc(cx, cy, rad, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+      ctx.restore()
+    }
+  }
+  ctx.restore()
 }
 
-function drawMini(canvas: HTMLCanvasElement | null, kind: Kind | null, m: number, dim = false) {
+function drawMini(canvas: HTMLCanvasElement | null, kind: PieceKind | null, m: number, theme: ThemeDef, dim = false) {
   const ctx = canvas?.getContext('2d')
   if (!canvas || !ctx) return
   const dpr = window.devicePixelRatio || 1
@@ -167,7 +442,7 @@ function drawMini(canvas: HTMLCanvasElement | null, kind: Kind | null, m: number
   const h = Math.max(...ys) - Math.min(...ys) + 1
   const ox = (cw - w * m) / 2 - Math.min(...xs) * m
   const oy = (ch - h * m) / 2 - Math.min(...ys) * m
-  for (const [x, y] of cells) drawCell(ctx, ox + x * m, oy + y * m, m, COLORS[kind], dim ? 0.35 : 1)
+  for (const [x, y] of cells) drawCell(ctx, ox + x * m, oy + y * m, m, theme.colors[kind], theme.outline, dim ? 0.35 : 1)
 }
 
 const LEVEL_UPS = [
@@ -229,7 +504,31 @@ function drawChart(canvas: HTMLCanvasElement | null, s: Stats) {
   ctx.fill()
 }
 
-type Cmd = 'new' | 'pause' | 'end' | 'ghost' | 'grid' | 'sound' | 'help' | 'forget' | 'bound' | `luck:${number}` | `level:${number}` | `learn:${number}` | `watch:${number}`
+type Cmd =
+  | 'new'
+  | 'pause'
+  | 'end'
+  | 'ghost'
+  | 'grid'
+  | 'sound'
+  | 'help'
+  | 'forget'
+  | 'bound'
+  | 'quake'
+  | 'garbage'
+  | 'missiles'
+  | 'invisible'
+  | 'upside'
+  | 'chaos:all'
+  | 'chaos:none'
+  | `missile:${MissileType}`
+  | `theme:${string}`
+  | `pool:${PoolId}`
+  | `luck:${number}`
+  | `level:${number}`
+  | `learn:${number}`
+  | `watch:${number}`
+
 interface Ctl {
   readonly status: Tetris['status']
   readonly ghost: boolean
@@ -237,6 +536,14 @@ interface Ctl {
   readonly sound: boolean
   readonly level: number
   readonly luck: number
+  readonly theme: string
+  readonly pool: PoolId
+  readonly earthquake: boolean
+  readonly garbage: boolean
+  readonly missiles: boolean
+  readonly missileType: MissileType
+  readonly invisible: boolean
+  readonly upsideDown: boolean
   readonly ai: boolean
   readonly learn: number
   readonly watch: number
@@ -265,6 +572,25 @@ export function tetrisMenus(): MenuDef[] {
         { label: 'End Game', disabled: st !== 'playing' && st !== 'paused', action: run('end') },
         'sep',
         { label: 'Spawn Difficulty', disabled: ai, submenu: LUCK.map((l, i) => ({ label: l.label, checked: c?.luck === i, action: run(`luck:${i}`) })) },
+        { label: 'Piece Pool', disabled: ai, submenu: POOLS.map((p) => ({ label: p.label, checked: c?.pool === p.id, action: run(`pool:${p.id}`) })) },
+        {
+          label: 'Chaos Modifiers',
+          disabled: ai,
+          submenu: [
+            { label: 'Earthquake', checked: !!c?.earthquake, action: run('quake') },
+            { label: 'Rising Garbage', checked: !!c?.garbage, action: run('garbage') },
+            { label: 'Missile Strikes', checked: !!c?.missiles, action: run('missiles') },
+            {
+              label: 'Missile Arsenal',
+              submenu: MISSILES.map((m) => ({ label: m.label, checked: c?.missileType === m.id, action: run(`missile:${m.id}`) })),
+            },
+            { label: 'Invisible Stack', checked: !!c?.invisible, action: run('invisible') },
+            { label: 'Upside Down', checked: !!c?.upsideDown, action: run('upside') },
+            'sep',
+            { label: 'Enable All Chaos', action: run('chaos:all') },
+            { label: 'Clear All Chaos', action: run('chaos:none') },
+          ],
+        },
         'sep',
         { label: 'Learning Speed', disabled: !ai, submenu: LEARN_SPEEDS.map((l, i) => ({ label: l.label, checked: c?.learn === i, action: run(`learn:${i}`) })) },
         { label: 'Watch Speed', disabled: !ai, submenu: WATCH_SPEEDS.map((l, i) => ({ label: l.label, checked: c?.watch === i, action: run(`watch:${i}`) })) },
@@ -275,6 +601,8 @@ export function tetrisMenus(): MenuDef[] {
     {
       title: 'View',
       items: [
+        { label: 'Theme', submenu: THEMES.map((t) => ({ label: t.label, checked: c?.theme === t.id, action: run(`theme:${t.id}`) })) },
+        'sep',
         { label: 'Show Ghost Piece', checked: c?.ghost ?? true, action: run('ghost') },
         { label: 'Show Grid', checked: c?.grid ?? true, action: run('grid') },
         'sep',
@@ -288,7 +616,12 @@ export function tetrisMenus(): MenuDef[] {
         'sep',
         {
           label: 'Tetris Help',
-          action: () => os().notify({ app: 'tetris', title: 'Tetris Help', body: 'Arrows move, X and Z rotate, Space drops, C holds. If that was not helpful, try Get Help.' }),
+          action: () =>
+            os().notify({
+              app: 'tetris',
+              title: 'Tetris Help',
+              body: 'Arrows move, X and Z rotate, A flips 180°, Space drops, C holds. If that was not helpful, try Get Help.',
+            }),
         },
       ],
     },
@@ -340,6 +673,8 @@ export function TetrisGame({ win }: { win: Win }) {
   const boardRef = useRef<HTMLCanvasElement>(null)
   const holdRef = useRef<HTMLCanvasElement>(null)
   const nextRef = useRef<HTMLCanvasElement>(null)
+  const next1Ref = useRef<HTMLCanvasElement>(null)
+  const next2Ref = useRef<HTMLCanvasElement>(null)
   const raf = useRef(0)
   const last = useRef(0)
   const shown = useRef(0)
@@ -352,7 +687,7 @@ export function TetrisGame({ win }: { win: Win }) {
   if (!game.current) {
     game.current = new Tetris(prefs.level, (e, n) => {
       if (aiRef.current) {
-        if (prefsRef.current.sound && bot.watch <= 1 && (e === 'clear' || e === 'tetris')) sfx(e, n)
+        if (prefsRef.current.sound && bot.watch <= 1 && (e === 'clear' || e === 'tetris' || e === 'tspin')) sfx(e, n)
       } else if (prefsRef.current.sound) sfx(e, n)
       if (e === 'over' && aiRef.current) {
         const g = game.current!
@@ -363,7 +698,7 @@ export function TetrisGame({ win }: { win: Win }) {
         overAt.current = performance.now()
         das.current = { dir: 0, t: 0, repeating: false }
         const g = game.current!
-        if (g.luck >= LUCK_STANDARD && g.score > prefsRef.current.best) {
+        if (g.luck >= LUCK_STANDARD && g.pool !== 'i' && g.score > prefsRef.current.best) {
           if (prefsRef.current.best > 0) os().notify({ app: 'tetris', title: 'Tetris', body: `New high score: ${g.score.toLocaleString()}. The blocks are proud of you.` })
           setPrefs((p) => ({ ...p, best: g.score }))
         }
@@ -378,7 +713,8 @@ export function TetrisGame({ win }: { win: Win }) {
     if (!ctx) return
     const dpr = window.devicePixelRatio || 1
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawBoard(ctx, g, cellRef.current, prefsRef.current.grid, prefsRef.current.ghost)
+    const pr = prefsRef.current
+    drawBoard(ctx, g, cellRef.current, pr.grid, pr.ghost, themeById(pr.theme), pr.invisible && !aiRef.current, pr.upsideDown && !aiRef.current)
   }
 
   const frame = (now: number) => {
@@ -424,7 +760,9 @@ export function TetrisGame({ win }: { win: Win }) {
       shown.current = g.score
       force()
     }
-    if (g.status === 'playing' || g.flash) raf.current = requestAnimationFrame(frame)
+    if (g.status === 'playing' || g.flash || g.dropTrail || g.lockFlash || g.blast || g.clock - g.quakeAt < 260) {
+      raf.current = requestAnimationFrame(frame)
+    }
   }
   const kick = () => {
     draw()
@@ -464,7 +802,7 @@ export function TetrisGame({ win }: { win: Win }) {
       const p = g.cur
       let pl = plan.current
       if (!pl || pl.piece !== p) {
-        const mv = bot.choose(g.board, p.kind, g.next[0] ?? null)
+        const mv = bot.choose(g.board as (import('../lib/tetris').Kind | null)[][], p.kind as import('../lib/tetris').Kind, (g.next[0] ?? null) as import('../lib/tetris').Kind | null)
         pl = plan.current = { piece: p, rot: mv?.rot ?? p.rot, x: mv?.x ?? -1, tries: 0 }
       }
       if (act(pl) && (w.step > 0 || --pieces <= 0)) break
@@ -477,6 +815,8 @@ export function TetrisGame({ win }: { win: Win }) {
     botAcc.current = 0
     shown.current = 0
     g.fixedLevel = true
+    g.chaos = { earthquake: false, garbage: false, missiles: false, missileType: 'standard' }
+    g.setPool('standard')
     g.setLuck(LUCK_STANDARD)
     g.start(1)
     force()
@@ -527,8 +867,11 @@ export function TetrisGame({ win }: { win: Win }) {
     held.current.clear()
     das.current = { dir: 0, t: 0, repeating: false }
     shown.current = 0
-    g.setLuck(prefsRef.current.luck)
-    g.start(prefsRef.current.level)
+    const pr = prefsRef.current
+    g.setLuck(pr.luck)
+    g.setPool(pr.pool)
+    g.chaos = { earthquake: pr.earthquake, garbage: pr.garbage, missiles: pr.missiles, missileType: pr.missileType }
+    g.start(pr.level)
     force()
     kick()
   }
@@ -563,6 +906,57 @@ export function TetrisGame({ win }: { win: Win }) {
     if (cmd === 'ghost') return setPrefs((p) => ({ ...p, ghost: !p.ghost }))
     if (cmd === 'grid') return setPrefs((p) => ({ ...p, grid: !p.grid }))
     if (cmd === 'sound') return setPrefs((p) => ({ ...p, sound: !p.sound }))
+    if (cmd === 'quake') {
+      return setPrefs((p) => {
+        const earthquake = !p.earthquake
+        if (!aiRef.current) g.chaos.earthquake = earthquake
+        return { ...p, earthquake }
+      })
+    }
+    if (cmd === 'garbage') {
+      return setPrefs((p) => {
+        const garbage = !p.garbage
+        if (!aiRef.current) g.chaos.garbage = garbage
+        return { ...p, garbage }
+      })
+    }
+    if (cmd === 'missiles') {
+      return setPrefs((p) => {
+        const missiles = !p.missiles
+        if (!aiRef.current) g.chaos.missiles = missiles
+        return { ...p, missiles }
+      })
+    }
+    if (cmd.startsWith('missile:')) {
+      const missileType = cmd.slice(8) as MissileType
+      return setPrefs((p) => {
+        if (!aiRef.current) {
+          g.chaos.missileType = missileType
+          g.chaos.missiles = true
+        }
+        return { ...p, missileType, missiles: true }
+      })
+    }
+    if (cmd === 'invisible') return setPrefs((p) => ({ ...p, invisible: !p.invisible }))
+    if (cmd === 'upside') return setPrefs((p) => ({ ...p, upsideDown: !p.upsideDown }))
+    if (cmd === 'chaos:all') {
+      if (!aiRef.current) g.chaos = { earthquake: true, garbage: true, missiles: true, missileType: prefsRef.current.missileType }
+      return setPrefs((p) => ({ ...p, earthquake: true, garbage: true, missiles: true, invisible: true, upsideDown: true }))
+    }
+    if (cmd === 'chaos:none') {
+      if (!aiRef.current) g.chaos = { earthquake: false, garbage: false, missiles: false, missileType: prefsRef.current.missileType }
+      return setPrefs((p) => ({ ...p, earthquake: false, garbage: false, missiles: false, invisible: false, upsideDown: false }))
+    }
+    if (cmd.startsWith('theme:')) {
+      const theme = cmd.slice(6)
+      return setPrefs((p) => ({ ...p, theme }))
+    }
+    if (cmd.startsWith('pool:')) {
+      const pool = cmd.slice(5) as PoolId
+      setPrefs((p) => ({ ...p, pool }))
+      if (!aiRef.current) g.setPool(pool)
+      return
+    }
     if (cmd.startsWith('luck:')) {
       const luck = +cmd.slice(5)
       setPrefs((p) => ({ ...p, luck }))
@@ -598,6 +992,14 @@ export function TetrisGame({ win }: { win: Win }) {
       get sound() { return prefsRef.current.sound },
       get level() { return prefsRef.current.level },
       get luck() { return prefsRef.current.luck },
+      get theme() { return prefsRef.current.theme },
+      get pool() { return prefsRef.current.pool },
+      get earthquake() { return prefsRef.current.earthquake },
+      get garbage() { return prefsRef.current.garbage },
+      get missiles() { return prefsRef.current.missiles },
+      get missileType() { return prefsRef.current.missileType },
+      get invisible() { return prefsRef.current.invisible },
+      get upsideDown() { return prefsRef.current.upsideDown },
       get ai() { return aiRef.current },
       get bounded() { return bot.bounded },
       get learn() { return bot.learn },
@@ -635,8 +1037,12 @@ export function TetrisGame({ win }: { win: Win }) {
 
   useEffect(() => {
     const m = Math.max(12, Math.min(24, Math.floor(cell * 0.8)))
-    drawMini(holdRef.current, g.held, m, !g.canHold)
-    drawMini(nextRef.current, g.status === 'idle' ? null : g.next[0], m)
+    const sm = Math.max(9, Math.floor(m * 0.65))
+    const theme = themeById(prefs.theme)
+    drawMini(holdRef.current, g.held, m, theme, !g.canHold)
+    drawMini(nextRef.current, g.status === 'idle' ? null : g.next[0], m, theme)
+    drawMini(next1Ref.current, g.status === 'idle' ? null : g.next[1] ?? null, sm, theme)
+    drawMini(next2Ref.current, g.status === 'idle' ? null : g.next[2] ?? null, sm, theme)
     if (ai) drawChart(chartRef.current, bot.stats)
   })
 
@@ -672,7 +1078,7 @@ export function TetrisGame({ win }: { win: Win }) {
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const playing = g.status === 'playing'
-      const handled = ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', ' ', 'x', 'z', 'c', 'Shift', 'p', 'Escape', 'Enter'].includes(k)
+      const handled = ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', ' ', 'x', 'z', 'a', 'c', 'Shift', 'p', 'Escape', 'Enter'].includes(k)
       if (!handled) return
       e.preventDefault()
       if (aiRef.current) {
@@ -702,6 +1108,7 @@ export function TetrisGame({ win }: { win: Win }) {
       }
       else if (k === 'ArrowUp' || k === 'x') g.rotate(1)
       else if (k === 'z') g.rotate(-1)
+      else if (k === 'a') g.rotate180()
       else if (k === 'c' || k === 'Shift') g.hold()
       else if (k === ' ') g.hardDrop()
       force()
@@ -823,7 +1230,7 @@ export function TetrisGame({ win }: { win: Win }) {
                   <p>Stack the pieces, clear the rows, avoid the ceiling.</p>
                   <ul className="tt-keys">
                     <li><kbd>←</kbd><kbd>→</kbd> move</li>
-                    <li><kbd>↑</kbd> <kbd>X</kbd> rotate · <kbd>Z</kbd> back</li>
+                    <li><kbd>↑</kbd> <kbd>X</kbd> rotate · <kbd>Z</kbd> back · <kbd>A</kbd> 180°</li>
                     <li><kbd>↓</kbd> soft drop · <kbd>Space</kbd> hard drop</li>
                     <li><kbd>C</kbd> hold · <kbd>P</kbd> pause</li>
                   </ul>
@@ -847,7 +1254,7 @@ export function TetrisGame({ win }: { win: Win }) {
                   <div className="tt-final">{g.score.toLocaleString()}</div>
                   <p>
                     {g.lines} {g.lines === 1 ? 'line' : 'lines'} · level {g.level}
-                    {g.score > 0 && g.score >= prefs.best ? ' · new best!' : ''}
+                    {g.score > 0 && g.pool !== 'i' && g.luck >= LUCK_STANDARD && g.score >= prefs.best ? ' · new best!' : ''}
                   </p>
                   <p className="tt-quip">{QUIPS[g.lines % QUIPS.length]}</p>
                   <button className="btn primary small" onClick={newGame}>
@@ -857,8 +1264,8 @@ export function TetrisGame({ win }: { win: Win }) {
               )}
             </div>
           )}
-          {status === 'playing' && g.banner && g.flash && (
-            <div className="tt-banner" key={g.flash.at}>
+          {status === 'playing' && g.banner && g.clock - g.bannerAt < 1100 && (
+            <div className="tt-banner" key={g.bannerAt}>
               {g.banner}
             </div>
           )}
@@ -867,6 +1274,12 @@ export function TetrisGame({ win }: { win: Win }) {
           <section className="tt-box">
             <h3>Next</h3>
             <canvas ref={nextRef} />
+            {!ai && (
+              <div className="tt-next-sub">
+                <canvas ref={next1Ref} />
+                <canvas ref={next2Ref} />
+              </div>
+            )}
           </section>
           {ai ? (
             <>
@@ -904,6 +1317,16 @@ export function TetrisGame({ win }: { win: Win }) {
                 {stat('level', String(g.level))}
                 {stat('best', String(best).padStart(5, '0'))}
               </section>
+              {(prefs.pool !== 'standard' || prefs.earthquake || prefs.garbage || prefs.missiles || prefs.invisible || prefs.upsideDown) && (
+                <div className="tt-mods">
+                  {prefs.pool !== 'standard' && <span className="tt-mod">{POOLS.find((p) => p.id === prefs.pool)?.label.split(' ')[0]}</span>}
+                  {prefs.earthquake && <span className="tt-mod">Quake</span>}
+                  {prefs.garbage && <span className="tt-mod">Garbage</span>}
+                  {prefs.missiles && <span className="tt-mod">{MISSILES.find((m) => m.id === prefs.missileType)?.label.split(' ')[0] ?? 'Missiles'}</span>}
+                  {prefs.invisible && <span className="tt-mod">Stealth</span>}
+                  {prefs.upsideDown && <span className="tt-mod">Flipped</span>}
+                </div>
+              )}
             </>
           )}
         </aside>
